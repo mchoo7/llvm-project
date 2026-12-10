@@ -10,6 +10,7 @@
 
 #include "lldb/Core/Module.h"
 #include "lldb/Core/ModuleList.h"
+#include "lldb/Core/ModuleSpec.h"
 #include "lldb/Core/PluginManager.h"
 #include "lldb/Host/FileSystem.h"
 #include "lldb/Interpreter/CommandInterpreter.h"
@@ -21,7 +22,9 @@
 #include "lldb/Utility/Log.h"
 #include "lldb/Utility/StreamString.h"
 
+#include "llvm/BinaryFormat/ELF.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/SaveAndRestore.h"
 
 #include "Plugins/DynamicLoader/FreeBSD-Kernel/DynamicLoaderFreeBSDKernel.h"
@@ -68,58 +71,6 @@ public:
 static PluginProperties &GetGlobalPluginProperties() {
   static PluginProperties g_settings;
   return g_settings;
-}
-
-static bool SetKernelDebugFile(const ModuleSP &module) {
-  if (!module)
-    return false;
-
-  FileSpec object_file = module->GetFileSpec();
-  FileSystem::Instance().Resolve(object_file);
-
-  FileSpec symbol_file = module->GetSymbolFileFileSpec();
-  if (symbol_file)
-    FileSystem::Instance().Resolve(symbol_file);
-  if (symbol_file && symbol_file != object_file)
-    return false;
-
-  auto *elf = llvm::dyn_cast_or_null<ObjectFileELF>(module->GetObjectFile());
-  if (!elf)
-    return false;
-
-  // GetDebugLink() returns information collected while parsing section
-  // headers, which might not have happened when a PT_NOTE supplied the UUID.
-  (void)elf->GetSectionList();
-  std::optional<FileSpec> debug_link = elf->GetDebugLink();
-  if (!debug_link || debug_link->GetFilename().empty())
-    return false;
-
-  // The kernel's linker_files list may require symbols from kernel.debug to
-  // locate.  Infer an extracted filesystem's root from the local kernel path
-  // and load its FreeBSD-installed debug file before the dynamic loader runs.
-  std::string object_path = object_file.GetPath();
-  FileSpec sysroot = object_file;
-  while (sysroot.RemoveLastPathComponent()) {
-    std::string sysroot_path = sysroot.GetPath();
-    llvm::StringRef relative_path(object_path);
-    if (!relative_path.consume_front(sysroot_path))
-      continue;
-    relative_path = relative_path.ltrim("/\\");
-
-    FileSpec relative_file(relative_path);
-    FileSpec debug_file = sysroot;
-    debug_file.AppendPathComponent("usr/lib/debug");
-    if (!relative_file.GetDirectory().empty())
-      debug_file.AppendPathComponent(relative_file.GetDirectory());
-    debug_file.AppendPathComponent(debug_link->GetFilename());
-    if (!FileSystem::Instance().Exists(debug_file))
-      continue;
-
-    module->SetSymbolFileFileSpec(debug_file);
-    return true;
-  }
-
-  return false;
 }
 
 class CommandObjectProcessFreeBSDKernelCoreRefreshThreads
@@ -195,6 +146,20 @@ lldb::ProcessSP ProcessFreeBSDKernelCore::CreateInstance(
     kvm_t *kvm = OpenKVM(executable, *crash_file, O_RDONLY, errbuf);
     if (kvm) {
       kvm_close(kvm);
+      // libkvm can also accept sparse ELF cores. Let elf-core consume their
+      // thread notes, even if this plugin is probed first.
+      if (llvm::sys::fs::is_regular_file(crash_file->GetPath())) {
+        auto prefix = FileSystem::Instance().CreateDataBuffer(
+            crash_file->GetPath(), sizeof(llvm::ELF::Elf64_Ehdr), 0);
+        if (prefix &&
+            ObjectFileELF::MagicBytesMatch(prefix, 0, prefix->GetByteSize())) {
+          auto core = std::make_shared<Module>(ModuleSpec(*crash_file));
+          if (auto *object = core->GetObjectFile();
+              object && object->GetType() == ObjectFile::eTypeCoreFile &&
+              object->GetStrata() == ObjectFile::eStrataKernel)
+            return {};
+        }
+      }
       return std::make_shared<ProcessFreeBSDKernelCore>(target_sp, listener_sp,
                                                         *crash_file);
     }
@@ -251,7 +216,8 @@ Status ProcessFreeBSDKernelCore::DoLoadCore() {
     return Status::FromErrorString(
         "ProcessFreeBSDKernelCore: no executable module set on target");
 
-  bool symbols_changed = SetKernelDebugFile(executable);
+  bool symbols_changed =
+      DynamicLoaderFreeBSDKernel::SetKernelDebugFile(executable);
 
   char errbuf[_POSIX2_LINE_MAX];
   const int flags =

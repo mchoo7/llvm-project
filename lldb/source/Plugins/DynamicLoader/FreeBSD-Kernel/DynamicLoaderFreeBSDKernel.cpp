@@ -142,6 +142,58 @@ static bool set_debug_file(const ModuleSP &module,
   return true;
 }
 
+bool DynamicLoaderFreeBSDKernel::SetKernelDebugFile(const ModuleSP &module) {
+  if (!module)
+    return false;
+
+  FileSpec object_file = module->GetFileSpec();
+  FileSystem::Instance().Resolve(object_file);
+
+  FileSpec symbol_file = module->GetSymbolFileFileSpec();
+  if (symbol_file)
+    FileSystem::Instance().Resolve(symbol_file);
+  if (symbol_file && symbol_file != object_file)
+    return false;
+
+  auto *elf = llvm::dyn_cast_or_null<ObjectFileELF>(module->GetObjectFile());
+  if (!elf)
+    return false;
+
+  // GetDebugLink() returns information collected while parsing section
+  // headers, which might not have happened when a PT_NOTE supplied the UUID.
+  (void)elf->GetSectionList();
+  std::optional<FileSpec> debug_link = elf->GetDebugLink();
+  if (!debug_link || debug_link->GetFilename().empty())
+    return false;
+
+  // The kernel's linker_files list may require symbols from kernel.debug to
+  // locate.  Infer an extracted filesystem's root from the local kernel path
+  // and load its FreeBSD-installed debug file before the dynamic loader runs.
+  std::string object_path = object_file.GetPath();
+  FileSpec sysroot = object_file;
+  while (sysroot.RemoveLastPathComponent()) {
+    std::string sysroot_path = sysroot.GetPath();
+    llvm::StringRef relative_path(object_path);
+    if (!relative_path.consume_front(sysroot_path))
+      continue;
+    relative_path = relative_path.ltrim("/\\");
+
+    FileSpec relative_file(relative_path);
+    FileSpec debug_file = sysroot;
+    debug_file.AppendPathComponent("usr/lib/debug");
+    if (!relative_file.GetDirectory().empty())
+      debug_file.AppendPathComponent(relative_file.GetDirectory());
+    debug_file.AppendPathComponent(debug_link->GetFilename());
+    if (!FileSystem::Instance().Exists(debug_file))
+      continue;
+
+    module->SetSymbolFileFileSpec(debug_file);
+    return true;
+  }
+
+  return false;
+}
+
 static bool is_reloc(Module *module) {
   if (!module)
     return false;
@@ -520,7 +572,7 @@ bool DynamicLoaderFreeBSDKernel::KModImageInfo::LoadImageUsingMemoryModule(
   ObjectFile *memory_object_file = m_memory_module_sp->GetObjectFile();
 
   if (!ondisk_object_file || !memory_object_file)
-    m_module_sp.reset();
+    return false;
 
   // Find the slide address
   addr_t fixed_slide = LLDB_INVALID_ADDRESS;
@@ -606,7 +658,14 @@ bool DynamicLoaderFreeBSDKernel::KModImageInfo::LoadImageUsingFileAddress(
 
   if (m_module_sp) {
     bool changed = false;
-    if (m_module_sp->SetLoadAddress(process->GetTarget(), 0, true, changed))
+    addr_t slide = 0;
+    if (IsKernel() && m_load_address != LLDB_INVALID_ADDRESS) {
+      addr_t base =
+          m_module_sp->GetObjectFile()->GetBaseAddress().GetFileAddress();
+      if (base != LLDB_INVALID_ADDRESS)
+        slide = m_load_address - base;
+    }
+    if (m_module_sp->SetLoadAddress(process->GetTarget(), slide, true, changed))
       m_stop_id = process->GetStopID();
   }
 
@@ -836,8 +895,11 @@ void DynamicLoaderFreeBSDKernel::LoadKernelModules() {
     // Build In memory Module
     if (m_kernel_image_info.GetLoadAddress() != LLDB_INVALID_ADDRESS) {
       // If the kernel is not loaded in the memory, use file to load
-      if (!m_kernel_image_info.LoadImageUsingMemoryModule(m_process))
+      if (!m_kernel_image_info.LoadImageUsingMemoryModule(m_process) &&
+          module_sp) {
+        m_kernel_image_info.SetModule(module_sp);
         m_kernel_image_info.LoadImageUsingFileAddress(m_process);
+      }
     }
   }
 
