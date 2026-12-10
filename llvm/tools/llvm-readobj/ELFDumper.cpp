@@ -6166,6 +6166,9 @@ const NoteType GNUNoteTypes[] = {
 };
 
 const NoteType FreeBSDCoreNoteTypes[] = {
+    {ELF::NT_FREEBSD_KERNEL_INFO, "NT_FREEBSD_KERNEL_INFO (kernel dump information)"},
+    {ELF::NT_FREEBSD_KERNEL_PCB, "NT_FREEBSD_KERNEL_PCB (saved kernel registers)"},
+    {ELF::NT_FREEBSD_KERNEL_MSGBUF, "NT_FREEBSD_KERNEL_MSGBUF (kernel messages)"},
     {ELF::NT_FREEBSD_THRMISC, "NT_THRMISC (thrmisc structure)"},
     {ELF::NT_FREEBSD_PROCSTAT_PROC, "NT_PROCSTAT_PROC (proc data)"},
     {ELF::NT_FREEBSD_PROCSTAT_FILES, "NT_PROCSTAT_FILES (files data)"},
