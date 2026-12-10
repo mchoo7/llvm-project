@@ -4038,10 +4038,18 @@ ObjectFile::Strata ObjectFileELF::CalculateStrata() {
     return eStrataUnknown;
 
   case ET_CORE:
-    // 4 - Core file
-    // TODO: is there any way to detect that an core file is a kernel
-    // related executable by inspecting the program headers, section headers,
-    // symbols, or any other flag bits???
+    if (m_header.e_ident[EI_OSABI] == llvm::ELF::ELFOSABI_FREEBSD) {
+      for (const auto &ph : ProgramHeaders()) {
+        if (ph.p_type != llvm::ELF::PT_NOTE)
+          continue;
+        auto data = GetSegmentData(ph);
+        ELFNote note;
+        lldb::offset_t offset = 0;
+        if (note.Parse(data, &offset) && note.n_name == "FreeBSD" &&
+            note.n_type == llvm::ELF::NT_FREEBSD_KERNEL_INFO)
+          return eStrataKernel;
+      }
+    }
     return eStrataUnknown;
 
   default:
