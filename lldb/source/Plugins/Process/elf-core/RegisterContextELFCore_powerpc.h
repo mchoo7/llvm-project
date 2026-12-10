@@ -22,6 +22,10 @@ public:
       llvm::ArrayRef<lldb_private::CoreNote> notes);
 
   ~RegisterContextELFCore_powerpc() override;
+  size_t GetRegisterCount() override;
+  const lldb_private::RegisterInfo *GetRegisterInfoAtIndex(size_t reg) override;
+  size_t GetRegisterSetCount() override;
+  const lldb_private::RegisterSet *GetRegisterSet(size_t set) override;
 
   bool ReadRegister(const lldb_private::RegisterInfo *reg_info,
                     lldb_private::RegisterValue &value) override;
@@ -49,12 +53,14 @@ protected:
   bool WriteVMX() override;
 
 private:
+  uint64_t m_gpr_mask;
   lldb::DataBufferSP m_gpr_buffer;
   lldb::DataBufferSP m_fpr_buffer;
   lldb::DataBufferSP m_vec_buffer;
   lldb_private::DataExtractor m_gpr;
   lldb_private::DataExtractor m_fpr;
   lldb_private::DataExtractor m_vec;
+  lldb_private::DataExtractor m_vsx;
 };
 
 #endif // LLDB_SOURCE_PLUGINS_PROCESS_ELF_CORE_REGISTERCONTEXTELFCORE_POWERPC_H

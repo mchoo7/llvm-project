@@ -73,6 +73,7 @@ static bool is_kernel(Module *module) {
   case llvm::Triple::riscv64:
     expected_type = ObjectFile::eTypeExecutable;
     break;
+  case llvm::Triple::ppc:
   case llvm::Triple::ppc64:
   case llvm::Triple::ppc64le:
     expected_type = ObjectFile::eTypeSharedLibrary;
@@ -105,6 +106,7 @@ static bool is_kmod(Module *module) {
   case llvm::Triple::arm:
   case llvm::Triple::aarch64:
   case llvm::Triple::riscv64:
+  case llvm::Triple::ppc:
   case llvm::Triple::ppc64:
   case llvm::Triple::ppc64le:
     return objfile->GetType() == ObjectFile::eTypeSharedLibrary;
@@ -338,6 +340,7 @@ lldb_private::UUID DynamicLoaderFreeBSDKernel::CheckForKernelImageAtAddress(
   case llvm::ELF::EM_RISCV:
     expected_type = llvm::ELF::ET_EXEC;
     break;
+  case llvm::ELF::EM_PPC:
   case llvm::ELF::EM_PPC64:
     expected_type = llvm::ELF::ET_DYN;
     break;
