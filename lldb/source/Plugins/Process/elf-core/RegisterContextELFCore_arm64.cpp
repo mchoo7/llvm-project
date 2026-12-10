@@ -96,6 +96,7 @@ RegisterContextELFCore_arm64::RegisterContextELFCore_arm64(
     Thread &thread, std::unique_ptr<RegisterInfo_arm64> register_info,
     const DataExtractor &gpregset, llvm::ArrayRef<CoreNote> notes)
     : RegisterContextCore_arm64(thread, std::move(register_info)) {
+  m_gpr_mask = getFreeBSDKernelGPRMask(notes);
   ::memset(&m_sme_pseudo_regs, 0, sizeof(m_sme_pseudo_regs));
 
   ProcessElfCore *process =
@@ -256,6 +257,9 @@ bool RegisterContextELFCore_arm64::ReadRegister(const RegisterInfo *reg_info,
 
   offset = reg_info->byte_offset;
   if (offset + reg_info->byte_size <= GetGPRSize()) {
+    if ((m_gpr_mask & (uint64_t{1} << (offset / 8))) == 0 ||
+        !m_gpr_data.ValidOffsetForDataOfSize(offset, reg_info->byte_size))
+      return false;
     value.SetFromMemoryData(*reg_info, m_gpr_data.GetDataStart() + offset,
                             reg_info->byte_size, lldb::eByteOrderLittle, error);
     return error.Success();
@@ -269,7 +273,7 @@ bool RegisterContextELFCore_arm64::ReadRegister(const RegisterInfo *reg_info,
     if (m_sve_state == SVEState::Disabled) {
       // SVE is disabled take legacy route for FPU register access
       offset -= GetGPRSize();
-      if (offset < m_fpr_data.GetByteSize()) {
+      if (m_fpr_data.ValidOffsetForDataOfSize(offset, reg_info->byte_size)) {
         value.SetFromMemoryData(*reg_info, m_fpr_data.GetDataStart() + offset,
                                 reg_info->byte_size, lldb::eByteOrderLittle,
                                 error);
@@ -301,8 +305,17 @@ bool RegisterContextELFCore_arm64::ReadRegister(const RegisterInfo *reg_info,
         offset = CalculateSVEOffset(GetRegisterInfoAtIndex(sve_reg_num));
       }
 
-      assert(sve_reg_num != LLDB_INVALID_REGNUM);
-      assert(offset < m_sve_data.GetByteSize());
+      // FreeBSD stores FPSR and FPCR immediately after the final predicate.
+      if (m_sve_state == SVEState::Full &&
+          m_register_info_up->GetTargetArchitecture()
+              .GetTriple()
+              .isOSFreeBSD() &&
+          (reg == GetRegNumFPSR() || reg == GetRegNumFPCR()))
+        offset = sizeof(sve::user_sve_header) + 32 * m_sve_vector_length +
+                 17 * (m_sve_vector_length / 8) +
+                 (reg == GetRegNumFPCR() ? 4 : 0);
+      if (!m_sve_data.ValidOffsetForDataOfSize(offset, reg_info->byte_size))
+        return false;
       value.SetFromMemoryData(*reg_info, GetSVEBuffer(offset),
                               reg_info->byte_size, lldb::eByteOrderLittle,
                               error);
@@ -324,7 +337,8 @@ bool RegisterContextELFCore_arm64::ReadRegister(const RegisterInfo *reg_info,
       if (IsSVEZ(reg)) {
         byte_size = 16;
         offset = CalculateSVEOffset(reg_info);
-        assert(offset < m_sve_data.GetByteSize());
+        if (!m_sve_data.ValidOffsetForDataOfSize(offset, byte_size))
+          return false;
         src = GetSVEBuffer(offset);
       }
       value.SetFromMemoryData(*reg_info, src, byte_size, lldb::eByteOrderLittle,
@@ -333,7 +347,8 @@ bool RegisterContextELFCore_arm64::ReadRegister(const RegisterInfo *reg_info,
     case SVEState::Full:
     case SVEState::Streaming:
       offset = CalculateSVEOffset(reg_info);
-      assert(offset < m_sve_data.GetByteSize());
+      if (!m_sve_data.ValidOffsetForDataOfSize(offset, reg_info->byte_size))
+        return false;
       value.SetFromMemoryData(*reg_info, GetSVEBuffer(offset),
                               reg_info->byte_size, lldb::eByteOrderLittle,
                               error);

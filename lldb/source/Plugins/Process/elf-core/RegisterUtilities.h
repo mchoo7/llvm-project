@@ -259,6 +259,7 @@ constexpr RegsetDesc FPR_Desc[] = {
 };
 
 constexpr RegsetDesc AARCH64_SVE_Desc[] = {
+    {llvm::Triple::FreeBSD, llvm::Triple::aarch64, llvm::ELF::NT_ARM_SVE},
     {llvm::Triple::Linux, llvm::Triple::aarch64, llvm::ELF::NT_ARM_SVE},
 };
 
@@ -280,6 +281,7 @@ constexpr RegsetDesc AARCH64_PAC_Desc[] = {
 };
 
 constexpr RegsetDesc AARCH64_TLS_Desc[] = {
+    {llvm::Triple::FreeBSD, llvm::Triple::aarch64, llvm::ELF::NT_ARM_TLS},
     {llvm::Triple::Linux, llvm::Triple::aarch64, llvm::ELF::NT_ARM_TLS},
 };
 
