@@ -238,6 +238,16 @@ Status ProcessElfCore::DoLoadCore() {
   FinalizeMemoryRegionInfos();
 
   if (m_kernel) {
+    for (const auto &h : segments) {
+      if (h.p_type != ELF::PT_FREEBSD_DUMP_PHYS)
+        continue;
+      if (h.p_filesz != h.p_memsz || h.p_filesz > UINT64_MAX - h.p_paddr ||
+          h.p_filesz > UINT64_MAX - h.p_offset)
+        return Status::FromErrorString("invalid kernel physical segment");
+      m_kernel->physical_ranges.Append(
+          {h.p_paddr, h.p_filesz, FileRange(h.p_offset, h.p_filesz)});
+    }
+    m_kernel->physical_ranges.Sort();
     llvm::sort(m_thread_data, [](const ThreadData &lhs, const ThreadData &rhs) {
       return lhs.tid < rhs.tid;
     });
@@ -610,14 +620,22 @@ Status ProcessElfCore::DoGetMemoryRegionInfo(lldb::addr_t load_addr,
 size_t ProcessElfCore::DoReadMemory(const ProcessAddress &process_addr,
                                     void *buf, size_t size, Status &error) {
   lldb::addr_t addr = process_addr.GetValue();
+  const auto *ranges = &m_core_aranges;
   if (!process_addr.IsInDefaultAddressSpace() && m_kernel) {
-    if (process_addr.GetAddressSpace() != 1 || addr >= m_kernel->dmap_size) {
+    if (process_addr.GetAddressSpace() != 1) {
+      error = Status::FromErrorString("unknown kernel address space");
+      return 0;
+    }
+    if (m_kernel->dmap_size == 0) {
+      ranges = &m_kernel->physical_ranges;
+    } else if (addr >= m_kernel->dmap_size) {
       error = Status::FromErrorString(
           "physical address outside the kernel direct map");
       return 0;
+    } else {
+      size = std::min<uint64_t>(size, m_kernel->dmap_size - addr);
+      addr += m_kernel->dmap_base;
     }
-    size = std::min<uint64_t>(size, m_kernel->dmap_size - addr);
-    addr += m_kernel->dmap_base;
   }
   ObjectFile *core_objfile = m_core_module_sp->GetObjectFile();
 
@@ -626,7 +644,7 @@ size_t ProcessElfCore::DoReadMemory(const ProcessAddress &process_addr,
 
   // Get the address range
   const VMRangeToFileOffset::Entry *address_range =
-      m_core_aranges.FindEntryThatContains(addr);
+      ranges->FindEntryThatContains(addr);
   if (address_range == nullptr || address_range->GetRangeEnd() < addr) {
     error = Status::FromErrorStringWithFormat(
         "core file does not contain 0x%" PRIx64, addr);
@@ -839,6 +857,27 @@ ProcessElfCore::parseSegment(const DataExtractor &segment) {
   return std::move(result);
 }
 
+// Sizes of the native FreeBSD struct reg used in kernel PRSTATUS notes.
+static size_t freeBSDKernelGregsetSize(llvm::Triple::ArchType machine) {
+  switch (machine) {
+  case llvm::Triple::x86_64:
+    return 176;
+  case llvm::Triple::arm:
+    return 17 * 4;
+  case llvm::Triple::aarch64:
+    return 34 * 8;
+  case llvm::Triple::riscv64:
+    return 33 * 8;
+  case llvm::Triple::ppc:
+    return 37 * 4;
+  case llvm::Triple::ppc64:
+  case llvm::Triple::ppc64le:
+    return 37 * 8;
+  default:
+    return 0;
+  }
+}
+
 llvm::Error ProcessElfCore::parseFreeBSDNotes(llvm::ArrayRef<CoreNote> notes) {
   ArchSpec arch = GetArchitecture();
   bool lp64 = arch.GetAddressByteSize() == 8;
@@ -936,7 +975,7 @@ llvm::Error ProcessElfCore::parseFreeBSDNotes(llvm::ArrayRef<CoreNote> notes) {
         uint64_t greg_size = note.data.GetMaxU64(&off, word);
         unsigned header_size = lp64 ? 48 : 28;
         if (greg_size == 0 ||
-            (arch.GetMachine() == llvm::Triple::x86_64 && greg_size != 176) ||
+            greg_size != freeBSDKernelGregsetSize(arch.GetMachine()) ||
             !note.data.ValidOffsetForDataOfSize(header_size, greg_size))
           return llvm::createStringError("truncated FreeBSD kernel PRSTATUS");
       }

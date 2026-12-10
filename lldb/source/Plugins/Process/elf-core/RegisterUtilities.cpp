@@ -37,3 +37,14 @@ DataExtractor lldb_private::getRegset(llvm::ArrayRef<CoreNote> Notes,
       Notes, [Type](const CoreNote &Note) { return Note.info.n_type == Type; });
   return Iter == Notes.end() ? DataExtractor() : DataExtractor(Iter->data);
 }
+
+uint64_t lldb_private::getFreeBSDKernelGPRMask(llvm::ArrayRef<CoreNote> notes) {
+  for (const CoreNote &note : notes) {
+    if (note.info.n_name == "FreeBSD" &&
+        note.info.n_type == llvm::ELF::NT_FREEBSD_KERNEL_PCB) {
+      lldb::offset_t offset = offsetof(FreeBSDKernel::PCB, valid);
+      return note.data.GetU64(&offset);
+    }
+  }
+  return UINT64_MAX;
+}
