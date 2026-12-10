@@ -155,7 +155,17 @@ private:
       VMRangeToFileOffset;
 
   lldb::ModuleSP m_core_module_sp;
-  std::string m_dyld_plugin_name;
+  struct KernelInfo {
+    lldb::tid_t selected_tid;
+    uint64_t slide;
+    lldb::addr_t dmap_base;
+    uint64_t dmap_size;
+    lldb_private::UUID uuid;
+    std::string reason;
+    std::string messages;
+  };
+  std::optional<KernelInfo> m_kernel;
+  bool m_reported_kernel_stop = false;
 
   // True if m_thread_contexts contains valid entries
   bool m_thread_data_valid = false;

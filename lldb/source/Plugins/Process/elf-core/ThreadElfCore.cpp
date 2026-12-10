@@ -51,7 +51,8 @@ using namespace lldb_private;
 ThreadElfCore::ThreadElfCore(Process &process, const ThreadData &td)
     : Thread(process, td.tid), m_thread_name(td.name), m_thread_reg_ctx_sp(),
       m_gpregset_data(td.gpregset), m_notes(td.notes),
-      m_siginfo_bytes(std::move(td.siginfo_bytes)), m_signo(td.signo) {}
+      m_siginfo_bytes(std::move(td.siginfo_bytes)), m_signo(td.signo),
+      m_kernel_stop(td.kernel_stop) {}
 
 ThreadElfCore::~ThreadElfCore() { DestroyThread(); }
 
@@ -245,6 +246,11 @@ ThreadElfCore::GetSiginfo(size_t max_size) const {
 }
 
 bool ThreadElfCore::CalculateStopInfo() {
+  if (!m_kernel_stop.empty()) {
+    SetStopInfo(
+        StopInfo::CreateStopReasonWithException(*this, m_kernel_stop.c_str()));
+    return true;
+  }
   ProcessSP process_sp(GetProcess());
   if (!process_sp)
     return false;

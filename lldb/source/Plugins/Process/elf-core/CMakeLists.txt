@@ -19,6 +19,7 @@ add_lldb_library(lldbPluginProcessElfCore PLUGIN
   LINK_LIBS
     lldbCore
     lldbTarget
+    lldbPluginDynamicLoaderFreeBSDKernel
     lldbPluginDynamicLoaderPosixDYLD
     lldbPluginObjectFilePlaceholder
     lldbPluginObjectFileELF
