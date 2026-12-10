@@ -34,6 +34,7 @@ RegisterContextELFCore_riscv64::RegisterContextELFCore_riscv64(
     const DataExtractor &gpregset, llvm::ArrayRef<CoreNote> notes)
     : RegisterContextCore_riscv64(thread, std::move(register_info)) {
 
+  m_gpr_mask = getFreeBSDKernelGPRMask(notes);
   m_gpr.SetData(std::make_shared<DataBufferHeap>(gpregset.GetDataStart(),
                                                  gpregset.GetByteSize()));
   m_gpr.SetByteOrder(gpregset.GetByteOrder());
@@ -62,22 +63,39 @@ bool RegisterContextELFCore_riscv64::WriteFPR() {
 
 bool RegisterContextELFCore_riscv64::ReadRegister(const RegisterInfo *reg_info,
                                                   RegisterValue &value) {
-  const uint8_t *src = nullptr;
+  bool freebsd =
+      m_register_info_up->GetTargetArchitecture().GetTriple().isOSFreeBSD();
   lldb::offset_t offset = reg_info->byte_offset;
-
+  DataExtractor *data;
   if (IsGPR(reg_info->kinds[lldb::eRegisterKindLLDB])) {
-    src = m_gpr.GetDataStart();
+    data = &m_gpr;
+    unsigned slot = offset / 8;
+    if (freebsd) {
+      // LLDB orders registers as PC, x1..x31, x0. FreeBSD groups
+      // temporaries, saved registers and arguments in separate arrays.
+      static constexpr unsigned slots[] = {
+          31, 0,  1,  2,  3,  4,  5,  6,  11, 12, 23, 24, 25, 26, 27, 28,
+          29, 30, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 7,  8,  9,  10};
+      if (slot == std::size(slots)) {
+        value.SetUInt64(0); // Architectural x0.
+        return true;
+      }
+      if (slot > std::size(slots))
+        return false;
+      slot = slots[slot];
+      if ((m_gpr_mask & (uint64_t{1} << slot)) == 0)
+        return false;
+      offset = slot * 8;
+    }
   } else if (IsFPR(reg_info->kinds[lldb::eRegisterKindLLDB])) {
-    src = m_fpr.GetDataStart();
+    data = &m_fpr;
     offset -= GetGPRSize();
+    if (freebsd)
+      offset *= 2; // Each floating-point register occupies a 128-bit slot.
   } else {
     return false;
   }
-
-  Status error;
-  value.SetFromMemoryData(*reg_info, src + offset, reg_info->byte_size,
-                          lldb::eByteOrderLittle, error);
-  return error.Success();
+  return value.SetValueFromData(*reg_info, *data, offset, false).Success();
 }
 
 bool RegisterContextELFCore_riscv64::WriteRegister(const RegisterInfo *reg_info,
