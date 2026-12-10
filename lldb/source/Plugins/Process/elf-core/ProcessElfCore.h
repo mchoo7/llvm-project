@@ -160,6 +160,7 @@ private:
     uint64_t slide;
     lldb::addr_t dmap_base;
     uint64_t dmap_size;
+    VMRangeToFileOffset physical_ranges;
     lldb_private::UUID uuid;
     std::string reason;
     std::string messages;

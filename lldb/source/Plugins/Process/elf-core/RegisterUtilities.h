@@ -212,6 +212,10 @@ struct CoreNote {
   DataExtractor data;
 };
 
+// For RISC kernel cores each bit describes one native word of struct reg.
+// Other FreeBSD core files supply a complete gregset.
+uint64_t getFreeBSDKernelGPRMask(llvm::ArrayRef<CoreNote> notes);
+
 // A structure describing how to find a register set in a core file from a given
 // OS.
 struct RegsetDesc {
