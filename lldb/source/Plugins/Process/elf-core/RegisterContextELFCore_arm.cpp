@@ -19,6 +19,7 @@ RegisterContextELFCore_arm::RegisterContextELFCore_arm(
     Thread &thread, std::unique_ptr<RegisterInfo_arm> register_info,
     const DataExtractor &gpregset, llvm::ArrayRef<CoreNote> notes)
     : RegisterContextCore_arm(thread, std::move(register_info)) {
+  m_gpr_mask = getFreeBSDKernelGPRMask(notes);
   m_gpr_buffer = std::make_shared<DataBufferHeap>(gpregset.GetDataStart(),
                                                   gpregset.GetByteSize());
   m_gpr.SetData(m_gpr_buffer);
@@ -53,6 +54,8 @@ bool RegisterContextELFCore_arm::ReadRegister(const RegisterInfo *reg_info,
 
   if (IsGPR(reg)) {
     lldb::offset_t offset = reg_info->byte_offset;
+    if ((m_gpr_mask & (uint64_t{1} << (offset / 4))) == 0)
+      return false;
     if (m_gpr.ValidOffsetForDataOfSize(offset, reg_info->byte_size)) {
       value = m_gpr.GetMaxU64(&offset, reg_info->byte_size);
       return offset == reg_info->byte_offset + reg_info->byte_size;

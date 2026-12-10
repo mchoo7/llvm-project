@@ -45,6 +45,7 @@ protected:
   bool WriteFPR() override;
 
 private:
+  uint64_t m_gpr_mask;
   lldb::DataBufferSP m_gpr_buffer;
   lldb_private::DataExtractor m_gpr;
   lldb_private::DataExtractor m_fpr;
