@@ -1413,14 +1413,15 @@ struct Elf64_Phdr {
 
 // Segment types.
 enum {
-  PT_NULL = 0,            // Unused segment.
-  PT_LOAD = 1,            // Loadable segment.
-  PT_DYNAMIC = 2,         // Dynamic linking information.
-  PT_INTERP = 3,          // Interpreter pathname.
-  PT_NOTE = 4,            // Auxiliary information.
-  PT_SHLIB = 5,           // Reserved.
-  PT_PHDR = 6,            // The program header table itself.
-  PT_TLS = 7,             // The thread-local storage template.
+  PT_NULL = 0,                       // Unused segment.
+  PT_LOAD = 1,                       // Loadable segment.
+  PT_DYNAMIC = 2,                    // Dynamic linking information.
+  PT_INTERP = 3,                     // Interpreter pathname.
+  PT_NOTE = 4,                       // Auxiliary information.
+  PT_SHLIB = 5,                      // Reserved.
+  PT_PHDR = 6,                       // The program header table itself.
+  PT_TLS = 7,                        // The thread-local storage template.
+  PT_FREEBSD_DUMP_PHYS = 0x6fb5d001, // Physical-only kernel dump extent.
   PT_LOOS = 0x60000000,   // Lowest operating system-specific pt entry type.
   PT_HIOS = 0x6fffffff,   // Highest operating system-specific pt entry type.
   PT_LOPROC = 0x70000000, // Lowest processor-specific program hdr entry type.
