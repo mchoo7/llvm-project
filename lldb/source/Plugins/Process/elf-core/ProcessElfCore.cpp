@@ -904,9 +904,11 @@ llvm::Error ProcessElfCore::parseFreeBSDNotes(llvm::ArrayRef<CoreNote> notes) {
       break;
     case ELF::NT_FREEBSD_KERNEL_PCB: {
       lldb::offset_t off = 0;
+      size_t pcb_size = arch.GetMachine() == llvm::Triple::x86_64
+                            ? sizeof(FreeBSDKernel::PCB)
+                            : offsetof(FreeBSDKernel::PCB, regs);
       if (!m_kernel || !have_prstatus || have_pcb ||
-          note.data.GetByteSize() < sizeof(FreeBSDKernel::PCB) ||
-          note.data.GetU32(&off) != 1 ||
+          note.data.GetByteSize() < pcb_size || note.data.GetU32(&off) != 1 ||
           note.data.GetU32(&off) > FreeBSDKernel::SaveCtx)
         return llvm::createStringError("invalid FreeBSD kernel PCB note");
       have_pcb = true;
@@ -934,6 +936,7 @@ llvm::Error ProcessElfCore::parseFreeBSDNotes(llvm::ArrayRef<CoreNote> notes) {
         uint64_t greg_size = note.data.GetMaxU64(&off, word);
         unsigned header_size = lp64 ? 48 : 28;
         if (greg_size == 0 ||
+            (arch.GetMachine() == llvm::Triple::x86_64 && greg_size != 176) ||
             !note.data.ValidOffsetForDataOfSize(header_size, greg_size))
           return llvm::createStringError("truncated FreeBSD kernel PRSTATUS");
       }

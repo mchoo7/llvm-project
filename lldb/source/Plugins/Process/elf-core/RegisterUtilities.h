@@ -35,9 +35,10 @@ struct PCB {
   char comm[20];
   uint32_t reserved;
   uint64_t valid;
+  uint64_t regs[30];
 };
 static_assert(sizeof(Info) == 280);
-static_assert(sizeof(PCB) == 48);
+static_assert(sizeof(PCB) == 288);
 } // namespace FreeBSDKernel
 
 namespace NETBSD {
