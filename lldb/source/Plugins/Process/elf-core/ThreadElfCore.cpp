@@ -201,13 +201,16 @@ ThreadElfCore::CreateRegisterContextForFrame(StackFrame *frame) {
       m_thread_reg_ctx_sp = RegisterContextELFCore_riscv64::Create(
           *this, arch, m_gpregset_data, m_notes);
       break;
+    case llvm::Triple::ppc64le:
+      if (is_linux) {
+        m_thread_reg_ctx_sp = std::make_shared<RegisterContextELFCore_ppc64le>(
+            *this, reg_interface, m_gpregset_data, m_notes);
+        break;
+      }
+      [[fallthrough]];
     case llvm::Triple::ppc:
     case llvm::Triple::ppc64:
       m_thread_reg_ctx_sp = std::make_shared<RegisterContextELFCore_powerpc>(
-          *this, reg_interface, m_gpregset_data, m_notes);
-      break;
-    case llvm::Triple::ppc64le:
-      m_thread_reg_ctx_sp = std::make_shared<RegisterContextELFCore_ppc64le>(
           *this, reg_interface, m_gpregset_data, m_notes);
       break;
     case llvm::Triple::systemz:

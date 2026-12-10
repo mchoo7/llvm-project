@@ -102,13 +102,15 @@ void RegisterContextCore_powerpc::Invalidate() {}
 void RegisterContextCore_powerpc::InvalidateAllRegisters() {}
 
 unsigned RegisterContextCore_powerpc::GetRegisterOffset(unsigned reg) {
-  assert(reg < k_num_registers_powerpc && "Invalid register number.");
-  return GetRegisterInfo()[reg].byte_offset;
+  const RegisterInfo *info = GetRegisterInfoAtIndex(reg);
+  assert(info && "Invalid register number.");
+  return info->byte_offset;
 }
 
 unsigned RegisterContextCore_powerpc::GetRegisterSize(unsigned reg) {
-  assert(reg < k_num_registers_powerpc && "Invalid register number.");
-  return GetRegisterInfo()[reg].byte_size;
+  const RegisterInfo *info = GetRegisterInfoAtIndex(reg);
+  assert(info && "Invalid register number.");
+  return info->byte_size;
 }
 
 size_t RegisterContextCore_powerpc::GetRegisterCount() {
@@ -153,8 +155,9 @@ const RegisterSet *RegisterContextCore_powerpc::GetRegisterSet(size_t set) {
 }
 
 const char *RegisterContextCore_powerpc::GetRegisterName(unsigned reg) {
-  assert(reg < k_num_registers_powerpc && "Invalid register offset.");
-  return GetRegisterInfo()[reg].name;
+  const RegisterInfo *info = GetRegisterInfoAtIndex(reg);
+  assert(info && "Invalid register number.");
+  return info->name;
 }
 
 bool RegisterContextCore_powerpc::IsRegisterSetAvailable(size_t set_index) {
