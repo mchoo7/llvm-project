@@ -12,6 +12,7 @@
 #include <memory>
 #include <vector>
 
+#include "lldb/Core/Debugger.h"
 #include "lldb/Core/Module.h"
 #include "lldb/Core/ModuleSpec.h"
 #include "lldb/Core/PluginManager.h"
@@ -28,6 +29,7 @@
 
 #include "llvm/BinaryFormat/ELF.h"
 
+#include "Plugins/DynamicLoader/FreeBSD-Kernel/DynamicLoaderFreeBSDKernel.h"
 #include "Plugins/DynamicLoader/POSIX-DYLD/DynamicLoaderPOSIXDYLD.h"
 #include "Plugins/DynamicLoader/Static/DynamicLoaderStatic.h"
 #include "Plugins/ObjectFile/ELF/ObjectFileELF.h"
@@ -234,6 +236,36 @@ Status ProcessElfCore::DoLoadCore() {
   }
 
   FinalizeMemoryRegionInfos();
+
+  if (m_kernel) {
+    llvm::sort(m_thread_data, [](const ThreadData &lhs, const ThreadData &rhs) {
+      return lhs.tid < rhs.tid;
+    });
+    auto thread = llvm::find_if(m_thread_data, [this](const ThreadData &td) {
+      return td.tid == m_kernel->selected_tid;
+    });
+    if (thread == m_thread_data.end())
+      return Status::FromErrorString(
+          "kernel dump references an unknown stopped thread");
+    thread->kernel_stop = m_kernel->reason;
+    SetID(0);
+    m_address_spaces.push_back({"physical", 1, false});
+    if (auto exe = GetTarget().GetExecutableModule()) {
+      if (m_kernel->uuid.IsValid() && exe->GetUUID().IsValid() &&
+          m_kernel->uuid != exe->GetUUID())
+        return Status::FromErrorString("kernel build ID does not match core");
+      bool symbols = DynamicLoaderFreeBSDKernel::SetKernelDebugFile(exe);
+      bool changed = false;
+      exe->SetLoadAddress(GetTarget(), m_kernel->slide, true, changed);
+      ModuleList modules;
+      modules.Append(exe);
+      if (changed)
+        GetTarget().ModulesDidLoad(modules);
+      if (symbols)
+        GetTarget().SymbolsDidLoad(modules);
+    }
+    return Status();
+  }
 
   // Ensure we found at least one thread that was stopped on a signal.
   bool siginfo_signal_found = false;
@@ -491,9 +523,14 @@ bool ProcessElfCore::FindModuleUUID(ModuleSpec &spec) {
 lldb_private::DynamicLoader *ProcessElfCore::GetDynamicLoader() {
   if (!m_dyld_up) {
     llvm::StringRef dyld_name;
-    if (GetTarget().GetArchitecture().GetMachine() == llvm::Triple::riscv32 &&
-        GetTarget().GetArchitecture().GetTriple().getOS() ==
-            llvm::Triple::UnknownOS)
+    if (m_kernel) {
+      if (!GetTarget().GetExecutableModule())
+        return nullptr;
+      dyld_name = DynamicLoaderFreeBSDKernel::GetPluginNameStatic();
+    } else if (GetTarget().GetArchitecture().GetMachine() ==
+                   llvm::Triple::riscv32 &&
+               GetTarget().GetArchitecture().GetTriple().getOS() ==
+                   llvm::Triple::UnknownOS)
       dyld_name = DynamicLoaderStatic::GetPluginNameStatic();
     else
       dyld_name = DynamicLoaderPOSIXDYLD::GetPluginNameStatic();
@@ -516,7 +553,19 @@ bool ProcessElfCore::DoUpdateThreadList(ThreadList &old_thread_list,
   return new_thread_list.GetSize(false) > 0;
 }
 
-void ProcessElfCore::RefreshStateAfterStop() {}
+void ProcessElfCore::RefreshStateAfterStop() {
+  if (!m_kernel || m_reported_kernel_stop)
+    return;
+  m_reported_kernel_stop = true;
+  GetThreadList().SetSelectedThreadByID(m_kernel->selected_tid, false);
+  if (!m_kernel->messages.empty()) {
+    auto out = GetTarget().GetDebugger().GetAsyncOutputStream();
+    out->PutCString("\nUnread portion of the kernel message buffer:\n");
+    out->Write(m_kernel->messages.data(), m_kernel->messages.size());
+    out->EOL();
+    out->Flush();
+  }
+}
 
 Status ProcessElfCore::DoDestroy() { return Status(); }
 
@@ -561,6 +610,15 @@ Status ProcessElfCore::DoGetMemoryRegionInfo(lldb::addr_t load_addr,
 size_t ProcessElfCore::DoReadMemory(const ProcessAddress &process_addr,
                                     void *buf, size_t size, Status &error) {
   lldb::addr_t addr = process_addr.GetValue();
+  if (!process_addr.IsInDefaultAddressSpace() && m_kernel) {
+    if (process_addr.GetAddressSpace() != 1 || addr >= m_kernel->dmap_size) {
+      error = Status::FromErrorString(
+          "physical address outside the kernel direct map");
+      return 0;
+    }
+    size = std::min<uint64_t>(size, m_kernel->dmap_size - addr);
+    addr += m_kernel->dmap_base;
+  }
   ObjectFile *core_objfile = m_core_module_sp->GetObjectFile();
 
   if (core_objfile == nullptr)
@@ -770,9 +828,11 @@ ProcessElfCore::parseSegment(const DataExtractor &segment) {
       return llvm::createStringError("unable to parse note segment");
 
     size_t note_start = offset;
-    size_t note_size = llvm::alignTo(note.n_descsz, 4);
+    size_t note_size = llvm::alignTo(uint64_t(note.n_descsz), 4);
 
-    result.push_back({note, DataExtractor(segment, note_start, note_size)});
+    if (!segment.ValidOffsetForDataOfSize(note_start, note_size))
+      return llvm::createStringError("truncated ELF core note");
+    result.push_back({note, DataExtractor(segment, note_start, note.n_descsz)});
     offset += note_size;
   }
 
@@ -781,11 +841,10 @@ ProcessElfCore::parseSegment(const DataExtractor &segment) {
 
 llvm::Error ProcessElfCore::parseFreeBSDNotes(llvm::ArrayRef<CoreNote> notes) {
   ArchSpec arch = GetArchitecture();
-  bool lp64 = (arch.GetMachine() == llvm::Triple::aarch64 ||
-               arch.GetMachine() == llvm::Triple::ppc64 ||
-               arch.GetMachine() == llvm::Triple::x86_64);
+  bool lp64 = arch.GetAddressByteSize() == 8;
   bool have_prstatus = false;
   bool have_prpsinfo = false;
+  bool have_pcb = false;
   ThreadData thread_data;
   for (const auto &note : notes) {
     if (note.info.n_name != "FreeBSD")
@@ -793,6 +852,9 @@ llvm::Error ProcessElfCore::parseFreeBSDNotes(llvm::ArrayRef<CoreNote> notes) {
 
     if ((note.info.n_type == ELF::NT_PRSTATUS && have_prstatus) ||
         (note.info.n_type == ELF::NT_PRPSINFO && have_prpsinfo)) {
+      if (m_kernel && !have_pcb)
+        return llvm::createStringError("missing FreeBSD kernel PCB note");
+      have_pcb = false;
       assert(thread_data.gpregset.GetByteSize() > 0);
       // Add the new thread to thread list
       m_thread_data.push_back(thread_data);
@@ -802,8 +864,79 @@ llvm::Error ProcessElfCore::parseFreeBSDNotes(llvm::ArrayRef<CoreNote> notes) {
     }
 
     switch (note.info.n_type) {
+    case ELF::NT_FREEBSD_KERNEL_INFO: {
+      lldb::offset_t off = 0;
+      if (&note != &notes.front() || m_kernel || have_prstatus ||
+          note.data.GetByteSize() < sizeof(FreeBSDKernel::Info) ||
+          note.data.GetU32(&off) != 1)
+        return llvm::createStringError("invalid FreeBSD kernel info note");
+      uint32_t page_size = note.data.GetU32(&off);
+      if (page_size < 4096 || !llvm::isPowerOf2_32(page_size))
+        return llvm::createStringError("invalid FreeBSD kernel page size");
+      uint32_t dump_tid = note.data.GetU32(&off);
+      uint32_t panic_tid = note.data.GetU32(&off);
+      uint64_t link_base = note.data.GetU64(&off);
+      uint64_t runtime_base = note.data.GetU64(&off);
+      const char *panic =
+          note.data.GetCStr(&off, sizeof(FreeBSDKernel::Info::panic));
+      if (!panic)
+        return llvm::createStringError("invalid FreeBSD kernel panic string");
+      uint32_t id_size = note.data.GetU32(&off);
+      if (id_size > sizeof(FreeBSDKernel::Info::build_id))
+        return llvm::createStringError("invalid FreeBSD kernel build ID");
+      m_kernel.emplace();
+      m_kernel->selected_tid = panic_tid ? panic_tid : dump_tid;
+      m_kernel->slide = runtime_base - link_base;
+      m_kernel->uuid = UUID(note.data.PeekData(off, id_size), id_size);
+      off = offsetof(FreeBSDKernel::Info, dmap_base);
+      m_kernel->dmap_base = note.data.GetU64(&off);
+      m_kernel->dmap_size = note.data.GetU64(&off);
+      if (m_kernel->dmap_size > UINT64_MAX - m_kernel->dmap_base)
+        return llvm::createStringError("invalid FreeBSD kernel direct map");
+      m_kernel->reason = panic_tid ? "kernel panic" : "kernel dump requested";
+      if (panic_tid && *panic)
+        m_kernel->reason += std::string(": ") + panic;
+      break;
+    }
+    case ELF::NT_FREEBSD_KERNEL_MSGBUF:
+      if (m_kernel)
+        m_kernel->messages = llvm::toStringRef(note.data.GetData()).str();
+      break;
+    case ELF::NT_FREEBSD_KERNEL_PCB: {
+      lldb::offset_t off = 0;
+      if (!m_kernel || !have_prstatus || have_pcb ||
+          note.data.GetByteSize() < sizeof(FreeBSDKernel::PCB) ||
+          note.data.GetU32(&off) != 1 ||
+          note.data.GetU32(&off) > FreeBSDKernel::SaveCtx)
+        return llvm::createStringError("invalid FreeBSD kernel PCB note");
+      have_pcb = true;
+      uint32_t pid = note.data.GetU32(&off);
+      int32_t cpu = note.data.GetU32(&off);
+      const char *comm =
+          note.data.GetCStr(&off, sizeof(FreeBSDKernel::PCB::comm));
+      if (!comm)
+        return llvm::createStringError("invalid FreeBSD kernel command name");
+      std::string name = llvm::formatv("(pid {0}) {1}", pid, comm).str();
+      if (!thread_data.name.empty() && thread_data.name != comm)
+        name += "/" + thread_data.name;
+      if (cpu >= 0)
+        name += llvm::formatv(" (on CPU {0})", cpu).str();
+      thread_data.name = std::move(name);
+      thread_data.notes.push_back(note);
+      break;
+    }
     case ELF::NT_PRSTATUS:
       have_prstatus = true;
+      if (m_kernel) {
+        // FreeBSD places three native size_t fields after the version.
+        unsigned word = arch.GetAddressByteSize();
+        lldb::offset_t off = 2 * word;
+        uint64_t greg_size = note.data.GetMaxU64(&off, word);
+        unsigned header_size = lp64 ? 48 : 28;
+        if (greg_size == 0 ||
+            !note.data.ValidOffsetForDataOfSize(header_size, greg_size))
+          return llvm::createStringError("truncated FreeBSD kernel PRSTATUS");
+      }
       ParseFreeBSDPrStatus(thread_data, note.data, lp64);
       break;
     case ELF::NT_PRPSINFO:
@@ -812,7 +945,8 @@ llvm::Error ProcessElfCore::parseFreeBSDNotes(llvm::ArrayRef<CoreNote> notes) {
       break;
     case ELF::NT_FREEBSD_THRMISC: {
       lldb::offset_t offset = 0;
-      thread_data.name = note.data.GetCStr(&offset, 20);
+      if (const char *name = note.data.GetCStr(&offset, 20))
+        thread_data.name = name;
       break;
     }
     case ELF::NT_FREEBSD_PROCSTAT_AUXV:
@@ -824,10 +958,11 @@ llvm::Error ProcessElfCore::parseFreeBSDNotes(llvm::ArrayRef<CoreNote> notes) {
       break;
     }
   }
-  if (!have_prstatus) {
+  if (!have_prstatus)
     return llvm::createStringError(
         "Could not find NT_PRSTATUS note in core file.");
-  }
+  if (m_kernel && !have_pcb)
+    return llvm::createStringError("missing FreeBSD kernel PCB note");
   m_thread_data.push_back(thread_data);
   return llvm::Error::success();
 }

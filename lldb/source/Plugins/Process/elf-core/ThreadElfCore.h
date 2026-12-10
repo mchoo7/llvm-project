@@ -85,6 +85,7 @@ struct ThreadData {
   lldb::tid_t tid;
   std::string name;
   llvm::StringRef siginfo_bytes;
+  std::string kernel_stop;
   int prstatus_sig = 0;
   int signo = 0;
 };
@@ -172,6 +173,7 @@ protected:
   llvm::StringRef m_siginfo_bytes;
   // Only used if no siginfo note.
   int m_signo;
+  std::string m_kernel_stop;
 
   bool CalculateStopInfo() override;
 };

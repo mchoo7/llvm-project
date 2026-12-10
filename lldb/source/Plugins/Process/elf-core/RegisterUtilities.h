@@ -16,6 +16,30 @@
 namespace lldb_private {
 /// Core files PT_NOTE segment descriptor types
 
+// Version 1 descriptors from FreeBSD's <sys/elf_kernel.h>. Fixed-width
+// fields are read in target byte order through DataExtractor.
+namespace FreeBSDKernel {
+struct Info {
+  uint32_t version, page_size, dump_tid, panic_tid;
+  uint64_t link_base, runtime_base;
+  char panic[192];
+  uint32_t build_id_len;
+  uint8_t build_id[32];
+  uint32_t reserved;
+  uint64_t dmap_base, dmap_size;
+};
+enum Source : uint32_t { None, Switch, SaveCtx };
+struct PCB {
+  uint32_t version, source, pid;
+  int32_t cpu;
+  char comm[20];
+  uint32_t reserved;
+  uint64_t valid;
+};
+static_assert(sizeof(Info) == 280);
+static_assert(sizeof(PCB) == 48);
+} // namespace FreeBSDKernel
+
 namespace NETBSD {
 enum { NT_PROCINFO = 1, NT_AUXV = 2 };
 
