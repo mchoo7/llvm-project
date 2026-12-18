@@ -574,8 +574,10 @@ bool DynamicLoaderFreeBSDKernel::KModImageInfo::LoadImageUsingMemoryModule(
   ObjectFile *ondisk_object_file = m_module_sp->GetObjectFile();
   ObjectFile *memory_object_file = m_memory_module_sp->GetObjectFile();
 
-  if (!ondisk_object_file || !memory_object_file)
+  if (!ondisk_object_file || !memory_object_file) {
     m_module_sp.reset();
+    return false;
+  }
 
   // Find the slide address
   addr_t fixed_slide = LLDB_INVALID_ADDRESS;
